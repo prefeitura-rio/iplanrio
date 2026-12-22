@@ -6,6 +6,7 @@ from typing import Dict, List, Optional, Union
 
 import basedosdados as bd
 from basedosdados import Base
+from google.api_core.exceptions import BadRequest, Conflict
 from google.cloud import storage
 from google.cloud.storage.blob import Blob
 from prefect import task
@@ -40,12 +41,28 @@ def create_table_and_upload_to_gcs_task(
     )
 
 
-def _delete_prod_dataset(only_staging_dataset: bool, dataset_id: str):
+def _delete_prod_dataset(only_staging_dataset: bool, dataset_id: str) -> None:
+    """Remove o dataset de prod vazio criado pelo ``tb.create`` do basedosdados.
+
+    Só apaga o dataset se ele estiver vazio. ``ds.delete(mode="prod")`` usa
+    ``delete_contents=True`` e apagaria as tabelas do dbt e os grants de IAM
+    do dataset. Com ``delete_contents=False`` o BigQuery recusa apagar um
+    dataset que ainda tem tabelas, e nesse caso o dataset é mantido.
+
+    :param only_staging_dataset: Só age quando ``True``.
+    :param dataset_id: ID do dataset (sem o sufixo ``_staging``).
+    """
     ds = bd.Dataset(dataset_id=dataset_id)
     if only_staging_dataset and ds.exists(mode="prod"):
+        client = ds.client["bigquery_prod"]
+        dataset_full_id = f"{client.project}.{ds.dataset_id}"
         try:
-            ds.delete(mode="prod")
-            log("Successfully deleted prod dataset")
+            client.delete_dataset(
+                dataset_full_id, delete_contents=False, not_found_ok=True
+            )
+            log(f"Successfully deleted empty prod dataset: {dataset_full_id}")
+        except (BadRequest, Conflict) as e:
+            log(f"Prod dataset is not empty, keeping it: {dataset_full_id} ({e})")
         except Exception as e:
             log(f"Error while deleting prod dataset: {e}")
 
